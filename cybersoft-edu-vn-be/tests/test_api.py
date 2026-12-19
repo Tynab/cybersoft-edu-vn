@@ -1,11 +1,15 @@
+import asyncio
 import io
+import threading
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from neo4j.exceptions import ServiceUnavailable
 from openai import APIConnectionError
 
 from app.config import Settings
+from app.gateway_errors import AIResponseError
 from app.main import create_app
 from app.schemas import AdvisorResponse, GraphResponse, IngestResponse, QueryResponse
 
@@ -214,3 +218,88 @@ def test_cors_allows_configured_origin_only() -> None:
 
     assert allowed.headers["access-control-allow-origin"] == "http://localhost:3000"
     assert "access-control-allow-origin" not in denied.headers
+
+
+def test_oversized_json_body_is_rejected_before_the_endpoint_runs() -> None:
+    advisor = FakeAdvisor()
+    with make_client(advisor=advisor) as client:
+        response = client.post(
+            "/v1/advisor/chat",
+            content=b'{"message": "' + b"x" * (100 * 1024) + b'"}',
+            headers={"Content-Type": "application/json"},
+        )
+
+    assert response.status_code == 413
+    assert advisor.calls == 0
+
+
+def test_streamed_body_without_content_length_is_cut_off() -> None:
+    def chunks():
+        for _ in range(100):
+            yield b"x" * 1024
+
+    with make_client() as client:
+        response = client.post("/v1/advisor/chat", content=chunks(), headers={"Content-Type": "application/json"})
+
+    assert response.status_code == 413
+
+
+def test_upload_without_key_is_refused_before_the_file_is_read() -> None:
+    big = b"x" * (3 * 1024 * 1024)  # larger than the 1 MB upload limit used in these tests
+    with make_client() as client:
+        anonymous = client.post("/v1/documents/upload", files={"file": ("a.txt", big)})
+        authorised = client.post("/v1/documents/upload", files={"file": ("a.txt", big)}, headers=AUTH)
+
+    assert anonymous.status_code == 401
+    assert authorised.status_code == 413
+
+
+def test_ai_response_errors_map_to_502() -> None:
+    class BrokenService(FakeService):
+        def ingest(self, **kwargs):
+            raise AIResponseError("model output did not match GraphExtraction")
+
+    with make_client(service=BrokenService()) as client:
+        response = client.post("/v1/documents/text", json={"title": "T", "text": "x"}, headers=AUTH)
+
+    assert response.status_code == 502
+    assert "GraphExtraction" not in response.json()["detail"]
+
+
+def test_global_advisor_limit_applies_across_clients() -> None:
+    with make_client(advisor_rate_limit_per_minute=100, advisor_global_rate_limit_per_minute=2) as client:
+        statuses = [client.post("/v1/advisor/chat", json={"message": "Hi"}).status_code for _ in range(3)]
+
+    assert statuses == [200, 200, 429]
+
+
+def test_busy_advisor_returns_503_and_health_still_answers() -> None:
+    entered = threading.Event()
+    release = threading.Event()
+
+    class SlowAdvisor(FakeAdvisor):
+        def chat(self, payload):
+            entered.set()
+            release.wait(5)
+            return super().chat(payload)
+
+    settings = Settings(openai_api_key="test", admin_api_key=ADMIN_KEY, advisor_max_concurrency=1)
+    app = create_app(settings=settings, service=FakeService(), advisor=SlowAdvisor(), store=FakeStore())
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                first = asyncio.create_task(client.post("/v1/advisor/chat", json={"message": "Hi"}))
+                await asyncio.to_thread(entered.wait, 5)
+                busy = await client.post("/v1/advisor/chat", json={"message": "Hi"})
+                health = await client.get("/health")
+                release.set()
+                return (await first).status_code, busy, health
+
+    first_status, busy, health = asyncio.run(scenario())
+
+    assert first_status == 200
+    assert busy.status_code == 503
+    assert busy.headers["Retry-After"] == "10"
+    assert health.json()["status"] == "ok"

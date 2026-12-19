@@ -31,7 +31,7 @@ Chạy riêng backend (cần một Neo4j 5 đang chạy):
 cd cybersoft-edu-vn-be
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements-dev.txt
+pip install -r requirements-dev.txt   # cài đúng phiên bản trong requirements.lock
 cp .env.example .env
 uvicorn app.main:app --reload
 ```
@@ -140,7 +140,9 @@ Test tự xóa dữ liệu của mình sau khi chạy, nhưng vẫn nên dùng m
 - Entity catalog được giới hạn 1.000 entity/request. Với graph lớn, nên thêm candidate retrieval bằng Neo4j full-text/vector index trước bước LLM entity linking.
 - Các endpoint quản trị dùng một khóa chung `ADMIN_API_KEY`, chưa phân quyền theo người dùng hay theo dataset.
 - Giới hạn tần suất của advisor lưu trong bộ nhớ một tiến trình; khi chạy nhiều instance nên giới hạn ở reverse proxy.
-- Lỗi từ OpenAI trả về 502, lỗi kết nối Neo4j trả về 503, chi tiết lỗi chỉ ghi trong log server.
+- Lỗi hoặc kết quả hỏng từ OpenAI trả về 502, lỗi kết nối Neo4j trả về 503, advisor quá tải trả về 503 kèm `Retry-After`; chi tiết lỗi chỉ ghi trong log server.
+- Request JSON tối đa 64 KB và bị từ chối trước khi đọc body; endpoint quản trị kiểm tra API key trước khi nhận file.
+- Khi dataset có hơn 1.000 entity, `/v1/query` dùng full-text index của Neo4j để chọn các entity khớp với câu hỏi trước khi gửi cho OpenAI.
 - Citation được grounding bằng `chunk_id`; frontend nên hiển thị `sources` thay vì chỉ hiển thị câu trả lời.
 
 ## Khắc phục lỗi Neo4j Aura routing/TLS

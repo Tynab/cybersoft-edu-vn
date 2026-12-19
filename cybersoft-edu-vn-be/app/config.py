@@ -14,7 +14,8 @@ class Settings:
     openai_api_key: str
     openai_model: str = "gpt-5-mini"
     openai_reasoning_effort: str = "low"
-    openai_timeout_seconds: float = 60.0
+    openai_timeout_seconds: float = 25.0
+    openai_max_retries: int = 1
     neo4j_uri: str = "bolt://localhost:7687"
     neo4j_username: str = "neo4j"
     neo4j_password: str = ""
@@ -26,6 +27,8 @@ class Settings:
     seed_course_catalog: bool = False
     admin_api_key: str = ""
     advisor_rate_limit_per_minute: int = 20
+    advisor_global_rate_limit_per_minute: int = 120
+    advisor_max_concurrency: int = 8
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -34,7 +37,8 @@ class Settings:
             openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
             openai_model=os.getenv("OPENAI_MODEL", "gpt-5-mini").strip(),
             openai_reasoning_effort=os.getenv("OPENAI_REASONING_EFFORT", "low").strip().lower(),
-            openai_timeout_seconds=_as_float("OPENAI_TIMEOUT_SECONDS", "60"),
+            openai_timeout_seconds=_as_float("OPENAI_TIMEOUT_SECONDS", "25"),
+            openai_max_retries=_as_int("OPENAI_MAX_RETRIES", "1"),
             neo4j_uri=os.getenv("NEO4J_URI", "bolt://localhost:7687").strip(),
             neo4j_username=os.getenv("NEO4J_USERNAME", "neo4j").strip(),
             neo4j_password=os.getenv("NEO4J_PASSWORD", "").strip(),
@@ -50,6 +54,8 @@ class Settings:
             seed_course_catalog=_as_bool(os.getenv("SEED_COURSE_CATALOG", "false")),
             admin_api_key=os.getenv("ADMIN_API_KEY", "").strip(),
             advisor_rate_limit_per_minute=_as_int("ADVISOR_RATE_LIMIT_PER_MINUTE", "20"),
+            advisor_global_rate_limit_per_minute=_as_int("ADVISOR_GLOBAL_RATE_LIMIT_PER_MINUTE", "120"),
+            advisor_max_concurrency=_as_int("ADVISOR_MAX_CONCURRENCY", "8"),
         )
 
     def validate(self) -> None:
@@ -69,8 +75,14 @@ class Settings:
             raise RuntimeError("CHUNK_OVERLAP must be zero or greater and smaller than CHUNK_SIZE")
         if self.max_upload_mb <= 0:
             raise RuntimeError("MAX_UPLOAD_MB must be greater than zero")
+        if self.openai_max_retries < 0:
+            raise RuntimeError("OPENAI_MAX_RETRIES must be zero or greater")
         if self.advisor_rate_limit_per_minute < 0:
             raise RuntimeError("ADVISOR_RATE_LIMIT_PER_MINUTE must be zero (disabled) or greater")
+        if self.advisor_global_rate_limit_per_minute < 0:
+            raise RuntimeError("ADVISOR_GLOBAL_RATE_LIMIT_PER_MINUTE must be zero (disabled) or greater")
+        if self.advisor_max_concurrency <= 0:
+            raise RuntimeError("ADVISOR_MAX_CONCURRENCY must be greater than zero")
         if self.admin_api_key and len(self.admin_api_key) < 16:
             raise RuntimeError("ADMIN_API_KEY must be at least 16 characters long")
         if not self.cors_origins:

@@ -146,3 +146,61 @@ def test_seeded_course_catalog_can_be_retrieved_by_course_title(store, datasets)
     assert {"Spring Boot", "Docker"} <= {fact.target for fact in facts if fact.relationship == "TEACHES"}
     assert [source.document_id for source in sources] == ["course-java-backend-cloud"]
     assert store.health() is True
+
+
+def test_large_catalog_uses_full_text_search_for_the_question(store, datasets) -> None:
+    dataset = datasets()
+    names = ["Alpha Corp", "Beta Labs", "Gamma Freight", "Zeta Logistics"]
+    chunk = _chunk("cat:chunk:0001", 1, "Several companies.", [_entity(name) for name in names], [])
+    store.replace_document(dataset_id=dataset, document_id="cat", title="Catalog", chunks=[chunk])
+
+    small = store.entity_catalog(dataset, question="Who ships with Zeta?", limit=10)
+    searched = store.entity_catalog(dataset, question="Who ships with Zeta?", limit=2)
+    no_match = store.entity_catalog(dataset, question="nothing relevant here", limit=2)
+
+    assert small == sorted(names)
+    assert searched == ["Zeta Logistics"]
+    assert no_match == ["Alpha Corp", "Beta Labs"]
+
+
+def test_each_seed_gets_facts_before_distant_ones(store, datasets) -> None:
+    dataset = datasets()
+    hubs = {
+        "Hub One": [f"One-{index}" for index in range(8)],
+        "Hub Two": [f"Two-{index}" for index in range(8)],
+    }
+    chunks = []
+    for number, (hub, leaves) in enumerate(hubs.items(), 1):
+        chunk_id = f"hubs:chunk:{number:04d}"
+        entities = [_entity(hub), *(_entity(leaf) for leaf in leaves)]
+        relationships = [_rel(hub, "HAS", leaf) for leaf in leaves]
+        chunks.append(_chunk(chunk_id, number, hub, entities, relationships))
+    store.replace_document(dataset_id=dataset, document_id="hubs", title="Hubs", chunks=chunks)
+
+    facts, _ = store.retrieve(
+        dataset_id=dataset, seed_names=["Hub One", "Hub Two"], max_hops=3, max_facts=6, max_chunks=4
+    )
+
+    sources = {fact.source for fact in facts}
+    assert sources == {"Hub One", "Hub Two"}
+    assert len(facts) == 6
+
+
+def test_reingesting_one_document_keeps_entities_shared_with_another(store, datasets) -> None:
+    dataset = datasets()
+    shared = [
+        _chunk("a:chunk:0001", 1, "A uses Docker.", [_entity("A"), _entity("Docker")], [_rel("A", "USES", "Docker")])
+    ]
+    other = [
+        _chunk("b:chunk:0001", 1, "B uses Docker.", [_entity("B"), _entity("Docker")], [_rel("B", "USES", "Docker")])
+    ]
+    store.replace_document(dataset_id=dataset, document_id="a", title="A", chunks=shared)
+    store.replace_document(dataset_id=dataset, document_id="b", title="B", chunks=other)
+
+    store.replace_document(
+        dataset_id=dataset, document_id="b", title="B", chunks=[_chunk("b:chunk:0001", 1, "B.", [_entity("B")], [])]
+    )
+
+    facts, _ = store.retrieve(dataset_id=dataset, seed_names=["Docker"], max_hops=1, max_facts=10, max_chunks=5)
+    assert store.entity_catalog(dataset) == ["A", "B", "Docker"]
+    assert [(fact.source, fact.target) for fact in facts] == [("A", "Docker")]

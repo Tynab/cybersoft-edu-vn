@@ -24,7 +24,7 @@ from .schemas import (
 class AIGateway(Protocol):
     def extract_graph(self, *, title: str, chunk_id: str, text: str) -> GraphExtraction: ...
     def select_entities(self, question: str, catalog: list[str]) -> list[str]: ...
-    def answer(self, question: str, facts: list[Any], sources: list[Any]) -> str: ...
+    def answer(self, question: str, facts: list[Any], sources: list[Any], *, cite_sources: bool = True) -> str: ...
     def select_course_ids(self, question: str, history: list[str], courses: list[Course]) -> list[str]: ...
 
 
@@ -32,7 +32,7 @@ class GraphStore(Protocol):
     def replace_document(
         self, *, dataset_id: str, document_id: str, title: str, chunks: list[dict[str, Any]]
     ) -> None: ...
-    def entity_catalog(self, dataset_id: str, limit: int = 1_000) -> list[str]: ...
+    def entity_catalog(self, dataset_id: str, question: str | None = None, limit: int = 1_000) -> list[str]: ...
     def retrieve(
         self, *, dataset_id: str, seed_names: list[str], max_hops: int, max_facts: int, max_chunks: int
     ) -> tuple[list[Any], list[Any]]: ...
@@ -100,7 +100,7 @@ class GraphRAGService:
         )
 
     def query(self, request: QueryRequest) -> QueryResponse:
-        catalog = self._store.entity_catalog(request.dataset_id)
+        catalog = self._store.entity_catalog(request.dataset_id, question=request.question)
         seeds = self._ai.select_entities(request.question, catalog)
         if not seeds:
             return QueryResponse(
@@ -134,7 +134,9 @@ class GraphRAGService:
         facts, sources = self._store.retrieve(
             dataset_id=dataset_id,
             seed_names=seed_names,
-            max_hops=3,
+            # Course facts sit one hop from the course node. More hops pull in other courses through
+            # shared skills (Docker, Cloud, ...) and crowd out the courses that were actually selected.
+            max_hops=1,
             max_facts=40,
             max_chunks=8,
         )
@@ -146,7 +148,7 @@ class GraphRAGService:
                 sources=[],
             )
         return QueryResponse(
-            answer=self._ai.answer(question, facts, sources),
+            answer=self._ai.answer(question, facts, sources, cite_sources=False),
             seed_entities=seed_names,
             facts=facts,
             sources=sources,
@@ -219,7 +221,7 @@ def _normalize_extraction(extraction: GraphExtraction) -> GraphExtraction:
     for relationship in extraction.relationships:
         source = entities_by_key.get(entity_key(relationship.source))
         target = entities_by_key.get(entity_key(relationship.target))
-        if source is None or target is None:
+        if source is None or target is None or not relationship.type:
             continue
         relationships.append(relationship.model_copy(update={"source": source.name, "target": target.name}))
     return GraphExtraction(entities=list(entities_by_key.values()), relationships=relationships)

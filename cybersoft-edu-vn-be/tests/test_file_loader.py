@@ -85,3 +85,36 @@ def test_rejects_unsupported_empty_and_corrupt_files() -> None:
         extract_text("a.docx", b"not a zip")
     with pytest.raises(UnreadableDocumentError):
         extract_text("a.xlsx", b"not a zip")
+
+
+def test_csv_keeps_text_values_and_handles_utf16_and_cp1258() -> None:
+    csv = "phone,price,note\n0901234567,1.50,NA\n"
+
+    assert extract_text("a.csv", csv.encode()) == "phone,price,note\n0901234567,1.50,NA"
+    assert extract_text("a.csv", csv.encode("utf-16")) == "phone,price,note\n0901234567,1.50,NA"
+    assert extract_text("a.txt", "Đơn và Ưu".encode("cp1258")) == "Đơn và Ưu"
+
+
+def test_xlsx_keeps_leading_zeros() -> None:
+    workbook = io.BytesIO()
+    pd.DataFrame({"phone": ["0901234567"]}).to_excel(workbook, index=False, sheet_name="S")
+
+    assert "0901234567" in extract_text("a.xlsx", workbook.getvalue())
+
+
+def test_rejects_zip_bombs_before_parsing() -> None:
+    import zipfile
+
+    bomb = io.BytesIO()
+    with zipfile.ZipFile(bomb, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("word/document.xml", b"0" * (20 * 1024 * 1024))
+
+    with pytest.raises(UnreadableDocumentError, match="expands to"):
+        extract_text("a.docx", bomb.getvalue())
+
+
+def test_rejects_pdfs_with_too_many_pages(monkeypatch) -> None:
+    monkeypatch.setattr("app.file_loader.MAX_PDF_PAGES", 0)
+
+    with pytest.raises(UnreadableDocumentError, match="more than 0 pages"):
+        extract_text("a.pdf", _minimal_pdf("x"))

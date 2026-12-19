@@ -13,7 +13,7 @@ class FakeDriver:
 def test_graph_store_supplies_ca_bundle_when_system_ca_is_missing(monkeypatch) -> None:
     captured = {}
 
-    def fake_driver(uri, auth):
+    def fake_driver(uri, auth, **kwargs):
         captured.update(uri=uri, auth=auth, ssl_cert_file=os.environ.get("SSL_CERT_FILE"))
         return FakeDriver()
 
@@ -29,7 +29,7 @@ def test_graph_store_supplies_ca_bundle_when_system_ca_is_missing(monkeypatch) -
 def test_graph_store_preserves_explicit_ca_bundle(monkeypatch) -> None:
     captured = {}
 
-    def fake_driver(uri, auth):
+    def fake_driver(uri, auth, **kwargs):
         captured["ssl_cert_file"] = os.environ.get("SSL_CERT_FILE")
         return FakeDriver()
 
@@ -46,7 +46,7 @@ def test_retrieve_with_no_usable_seed_names_skips_the_database(monkeypatch) -> N
         def session(self, **kwargs):
             raise AssertionError("database should not be queried")
 
-    monkeypatch.setattr(graph_store.GraphDatabase, "driver", lambda uri, auth: ExplodingDriver())
+    monkeypatch.setattr(graph_store.GraphDatabase, "driver", lambda uri, auth, **kwargs: ExplodingDriver())
     store = graph_store.Neo4jGraphStore("bolt://example.test", "neo4j", "secret")
 
     assert store.retrieve(dataset_id="d", seed_names=["  "], max_hops=2, max_facts=5, max_chunks=2) == ([], [])

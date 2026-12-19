@@ -75,6 +75,9 @@ def test_from_env_reports_invalid_numbers_by_name(monkeypatch) -> None:
         ({"admin_api_key": "short"}, "ADMIN_API_KEY"),
         ({"advisor_rate_limit_per_minute": -1}, "ADVISOR_RATE_LIMIT_PER_MINUTE"),
         ({"openai_timeout_seconds": 0}, "OPENAI_TIMEOUT_SECONDS"),
+        ({"openai_max_retries": -1}, "OPENAI_MAX_RETRIES"),
+        ({"advisor_global_rate_limit_per_minute": -1}, "ADVISOR_GLOBAL_RATE_LIMIT_PER_MINUTE"),
+        ({"advisor_max_concurrency": 0}, "ADVISOR_MAX_CONCURRENCY"),
         ({"openai_api_key": ""}, "OPENAI_API_KEY"),
     ],
 )

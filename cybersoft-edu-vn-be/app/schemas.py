@@ -1,25 +1,38 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+def _clip(limit: int):
+    """Trim and truncate model output instead of rejecting it.
+
+    These models are sent to OpenAI as the structured-output schema. Strict mode does not enforce
+    string lengths, so length limits here would turn a slightly long answer into a failed ingest.
+    """
+
+    def clip(value: str) -> str:
+        return " ".join(value.split())[:limit]
+
+    return AfterValidator(clip)
+
+
 class Entity(StrictModel):
-    name: str = Field(min_length=1, max_length=300)
-    type: str = Field(min_length=1, max_length=80)
-    description: str = Field(max_length=1_000)
+    name: Annotated[str, _clip(300)]
+    type: Annotated[str, _clip(80)]
+    description: Annotated[str, _clip(1_000)]
 
 
 class Relationship(StrictModel):
-    source: str = Field(min_length=1, max_length=300)
-    type: str = Field(min_length=1, max_length=100)
-    target: str = Field(min_length=1, max_length=300)
-    evidence: str = Field(min_length=1, max_length=2_000)
+    source: Annotated[str, _clip(300)]
+    type: str
+    target: Annotated[str, _clip(300)]
+    evidence: Annotated[str, _clip(2_000)]
 
     @field_validator("type")
     @classmethod
@@ -128,16 +141,20 @@ class Course(StrictModel):
     careers: list[str]
 
 
+MAX_ADVISOR_MESSAGE_CHARS = 2_000
+MAX_ADVISOR_HISTORY = 8
+
+
 class ChatMessage(StrictModel):
     role: Literal["user", "assistant"]
-    content: str = Field(min_length=1, max_length=8_000)
+    content: str = Field(min_length=1, max_length=MAX_ADVISOR_MESSAGE_CHARS)
 
 
 class AdvisorRequest(StrictModel):
     # The public advisor only ever reads the curated course catalog, never uploaded datasets.
     dataset_id: Literal["cybersoft-courses"] = "cybersoft-courses"
-    message: str = Field(min_length=1, max_length=4_000)
-    history: list[ChatMessage] = Field(default_factory=list, max_length=12)
+    message: str = Field(min_length=1, max_length=MAX_ADVISOR_MESSAGE_CHARS)
+    history: list[ChatMessage] = Field(default_factory=list, max_length=MAX_ADVISOR_HISTORY)
 
 
 class AdvisorRecommendation(StrictModel):

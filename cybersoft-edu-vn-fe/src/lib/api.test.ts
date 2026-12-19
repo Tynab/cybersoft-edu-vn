@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { AdvisorError, MAX_HISTORY_MESSAGES, askAdvisor, getCourses, trimHistory } from "./api";
+import { AdvisorError, MAX_HISTORY_MESSAGES, MAX_MESSAGE_LENGTH, askAdvisor, getCourses, stripCitations, trimHistory } from "./api";
 import type { ChatMessage } from "./types";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -16,7 +16,7 @@ describe("trimHistory", () => {
     const trimmed = trimHistory(history);
 
     expect(trimmed).toHaveLength(MAX_HISTORY_MESSAGES);
-    expect(trimmed[0].content).toBe("message 8");
+    expect(trimmed[0].content).toBe(`message ${20 - MAX_HISTORY_MESSAGES}`);
     expect(trimmed.at(-1)?.content).toBe("message 19");
   });
 
@@ -27,7 +27,7 @@ describe("trimHistory", () => {
     ]);
 
     expect(trimmed).toHaveLength(1);
-    expect(trimmed[0].content).toHaveLength(8_000);
+    expect(trimmed[0].content).toHaveLength(MAX_MESSAGE_LENGTH);
   });
 });
 
@@ -77,5 +77,40 @@ describe("getCourses", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("", { status: 500 })));
 
     await expect(getCourses()).rejects.toThrow("Không thể tải danh sách khóa học.");
+  });
+});
+
+describe("response handling", () => {
+  it("rejects a 200 response that is not JSON", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("<html>Bad gateway</html>", { status: 200 })));
+
+    await expect(askAdvisor("?", [])).rejects.toThrow("dữ liệu không hợp lệ");
+  });
+
+  it("fills in missing lists and drops malformed items", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(jsonResponse({ answer: "Hi", recommendations: [{ course: { id: 1 } }] })),
+    );
+
+    await expect(askAdvisor("?", [])).resolves.toEqual({
+      answer: "Hi",
+      recommendations: [],
+      seed_entities: [],
+      sources: [],
+    });
+  });
+
+  it("keeps only well-formed courses", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse([{ id: "x" }])));
+
+    await expect(getCourses()).resolves.toEqual([]);
+  });
+});
+
+describe("stripCitations", () => {
+  it("removes internal chunk ids but keeps ordinary brackets", () => {
+    expect(stripCitations("Học Java [course-java-backend-cloud:catalog:0001], [doc-1:chunk:0002].")).toBe("Học Java.");
+    expect(stripCitations("Mảng [1, 2] vẫn giữ nguyên.")).toBe("Mảng [1, 2] vẫn giữ nguyên.");
   });
 });

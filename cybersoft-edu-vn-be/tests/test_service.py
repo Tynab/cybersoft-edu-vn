@@ -33,7 +33,7 @@ class FakeAI:
     def select_entities(self, question, catalog):
         return ["SwiftRun Pro"]
 
-    def answer(self, question, facts, sources):
+    def answer(self, question, facts, sources, *, cite_sources=True):
         return "PrismaticAI ra mắt SwiftRun Pro [doc-1:chunk:0001]."
 
 
@@ -44,7 +44,7 @@ class FakeStore:
     def replace_document(self, **kwargs):
         self.saved = kwargs
 
-    def entity_catalog(self, dataset_id, limit=1000):
+    def entity_catalog(self, dataset_id, question=None, limit=1000):
         return ["PrismaticAI", "SwiftRun Pro"]
 
     def retrieve(self, **kwargs):
@@ -173,3 +173,70 @@ def test_query_without_matching_entities_or_sources_does_not_call_answer() -> No
 
 def test_entity_key_normalizes_case_width_and_spacing() -> None:
     assert entity_key("  ＪＡＶＡ   Spring ") == "java spring"
+
+
+def test_model_output_is_clipped_instead_of_rejected() -> None:
+    entity = Entity(name="  Java   Spring ", type="T" * 200, description="d" * 5_000)
+    relationship = Relationship(source="a", type="   ", target="b", evidence="e")
+
+    assert entity.name == "Java Spring"
+    assert len(entity.type) == 80
+    assert len(entity.description) == 1_000
+    assert relationship.type == ""
+
+
+class BlankTypeAI(FakeAI):
+    def extract_graph(self, **kwargs):
+        return GraphExtraction(
+            entities=[Entity(name="A", type="T", description=""), Entity(name="B", type="T", description="")],
+            relationships=[Relationship(source="A", type=" ", target="B", evidence="e")],
+        )
+
+
+def test_ingest_drops_relationships_with_blank_type() -> None:
+    store = FakeStore()
+
+    result = GraphRAGService(store, BlankTypeAI()).ingest(dataset_id="d", title="T", text="A và B.")
+
+    assert result.relationships == 0
+
+
+class RecordingStore(FakeStore):
+    def __init__(self):
+        super().__init__()
+        self.retrieve_calls = []
+        self.catalog_calls = []
+
+    def entity_catalog(self, dataset_id, question=None, limit=1000):
+        self.catalog_calls.append((dataset_id, question))
+        return super().entity_catalog(dataset_id)
+
+    def retrieve(self, **kwargs):
+        self.retrieve_calls.append(kwargs)
+        return super().retrieve(**kwargs)
+
+
+class RecordingAI(FakeAI):
+    def __init__(self):
+        self.cite = []
+
+    def answer(self, question, facts, sources, *, cite_sources=True):
+        self.cite.append(cite_sources)
+        return "ok"
+
+
+def test_advisor_retrieval_stays_one_hop_without_chunk_citations() -> None:
+    store, ai = RecordingStore(), RecordingAI()
+
+    GraphRAGService(store, ai).answer_from_entities(question="?", dataset_id="d", seed_names=["Java"])
+
+    assert store.retrieve_calls[0]["max_hops"] == 1
+    assert ai.cite == [False]
+
+
+def test_query_passes_the_question_to_the_entity_catalog() -> None:
+    store = RecordingStore()
+
+    GraphRAGService(store, FakeAI()).query(QueryRequest(dataset_id="demo", question="Ai ra mắt?"))
+
+    assert store.catalog_calls == [("demo", "Ai ra mắt?")]
