@@ -1,31 +1,32 @@
-# CareerPath Frontend
+# cybersoft-edu-vn-fe
 
-Next.js + TypeScript interface for the Course Advisor Graph RAG backend.
+Giao diện CareerPath (Next.js 16, React 19, TypeScript): danh sách lộ trình, khung chat với trợ lý tư vấn, thẻ gợi ý khóa học và nguồn trích dẫn từ Graph RAG.
 
-## Run
+## Chạy
 
 ```bash
-cd "11.2 Graph RAG Implementation/frontend"
+cd cybersoft-edu-vn-fe
 cp .env.local.example .env.local
-npm install
+npm ci
 npm run dev
 ```
 
-Open <http://localhost:3000>.
+Mở <http://localhost:3000>. Trang vẫn hiện catalog dự phòng khi API chưa chạy, nhưng khung chat cần backend ở `NEXT_PUBLIC_API_BASE_URL` (mặc định `http://localhost:8000`). Cách chạy backend và nạp catalog khóa học có trong [README chính](../README.md).
 
-The page displays a static catalog while the API is unavailable, but course-advisor chat requires FastAPI at `NEXT_PUBLIC_API_BASE_URL` (default: `http://localhost:8000`).
+`NEXT_PUBLIC_API_BASE_URL` được build cứng vào bundle, nên đổi giá trị thì phải chạy lại `npm run build` (hoặc build lại image Docker với build arg cùng tên).
 
-## Start the backend and seed the catalog
+## Lệnh
 
-```bash
-cd "11.2 Graph RAG Implementation/backend"
-source .venv/bin/activate
-python -m app.seed --dataset-id cybersoft-courses
-uvicorn app.main:app --reload
-```
+| Lệnh | Việc |
+| --- | --- |
+| `npm run dev` | Chạy dev server |
+| `npm run lint` | ESLint (cấu hình Next.js) |
+| `npm run typecheck` | Kiểm tra kiểu TypeScript |
+| `npm test` | Test bằng Vitest và Testing Library |
+| `npm run build` | Build production (`output: "standalone"` cho Docker) |
 
-`app.seed` is idempotent and writes only the curated `cybersoft-courses` dataset. It does not call OpenAI. The chat endpoint uses OpenAI + Neo4j Graph RAG after the seed data is available.
+## Cấu trúc
 
-## Docker
-
-The production-like Docker stack lives at the project root. Follow [the root README](../README.md) and use `docker compose up --build -d` from `11.2 Graph RAG Implementation/`.
+- `src/app/page.tsx`: trang chính và khung chat.
+- `src/lib/api.ts`: gọi API, cắt lịch sử chat theo giới hạn của backend, chuyển lỗi thành thông báo dễ hiểu.
+- `src/lib/courses.ts`: catalog dự phòng khi API không phản hồi.

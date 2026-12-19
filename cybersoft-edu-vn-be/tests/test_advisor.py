@@ -47,3 +47,50 @@ def test_catalog_has_four_course_paths() -> None:
         "fullstack-javascript",
         "mlops-cloud-ai",
     }
+
+
+class UndecidedAI:
+    def select_course_ids(self, question, history, courses):
+        return []
+
+
+class UnknownCourseAI:
+    def select_course_ids(self, question, history, courses):
+        return ["does-not-exist", "mlops-cloud-ai"]
+
+
+class RecordingGraphRAG(FakeGraphRAG):
+    def __init__(self) -> None:
+        self.calls = []
+
+    def answer_from_entities(self, **kwargs):
+        self.calls.append(kwargs)
+        return super().answer_from_entities(**kwargs)
+
+
+def test_advisor_asks_for_more_information_when_no_course_fits() -> None:
+    graph = RecordingGraphRAG()
+
+    result = CourseAdvisorService(graph, UndecidedAI()).chat(AdvisorRequest(message="Xin chào"))
+
+    assert result.recommendations == []
+    assert "cho mình biết thêm" in result.answer
+    assert graph.calls == []
+
+
+def test_advisor_ignores_unknown_course_ids_and_passes_history() -> None:
+    graph = RecordingGraphRAG()
+    request = AdvisorRequest(
+        message="Còn MLOps thì sao?",
+        history=[
+            {"role": "user", "content": "Mình biết Python"},
+            {"role": "assistant", "content": "Bạn có thể học Data"},
+        ],
+    )
+
+    result = CourseAdvisorService(graph, UnknownCourseAI()).chat(request)
+
+    assert [item.course.id for item in result.recommendations] == ["mlops-cloud-ai"]
+    assert graph.calls[0]["seed_names"] == ["MLOps/Cloud – Triển khai AI"]
+    assert graph.calls[0]["dataset_id"] == "cybersoft-courses"
+    assert "user: Mình biết Python" in graph.calls[0]["question"]

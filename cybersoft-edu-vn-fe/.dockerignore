@@ -1,7 +1,9 @@
 node_modules
 .next
+coverage
+*.tsbuildinfo
 .env
 .env.*
-!.env.example
+!.env.local.example
 .git
 README.md

@@ -6,7 +6,11 @@ from typing import Any
 import certifi
 from neo4j import GraphDatabase
 
+from .keys import entity_key
 from .schemas import GraphFact, GraphResponse, SourceChunk
+
+# Upper bound on expanded paths per query so dense graphs cannot make a multi-hop query explode.
+PATHS_PER_FACT = 25
 
 
 class Neo4jGraphStore:
@@ -166,11 +170,14 @@ class Neo4jGraphStore:
         max_chunks: int,
     ) -> tuple[list[GraphFact], list[SourceChunk]]:
         hop_count = min(max(int(max_hops), 1), 5)
+        seed_keys = list(dict.fromkeys(entity_key(name) for name in seed_names if name.strip()))
+        if not seed_keys:
+            return [], []
         query = f"""
-            UNWIND $seed_names AS seed_name
-            MATCH (seed:Entity {{dataset_id: $dataset_id}})
-            WHERE toLower(seed.name) = toLower(seed_name)
+            UNWIND $seed_keys AS seed_key
+            MATCH (seed:Entity {{dataset_id: $dataset_id, key: seed_key}})
             MATCH path=(seed)-[:RELATED*1..{hop_count}]-(other:Entity {{dataset_id: $dataset_id}})
+            WITH path LIMIT $max_paths
             UNWIND relationships(path) AS rel
             WITH DISTINCT rel
             RETURN startNode(rel).name AS source, rel.type AS relationship,
@@ -184,8 +191,9 @@ class Neo4jGraphStore:
                 for record in session.run(
                     query,
                     dataset_id=dataset_id,
-                    seed_names=seed_names,
+                    seed_keys=seed_keys,
                     max_facts=max_facts,
+                    max_paths=max_facts * PATHS_PER_FACT,
                 )
             ]
             chunk_ids = list(dict.fromkeys(fact.chunk_id for fact in facts))[:max_chunks]
@@ -194,13 +202,13 @@ class Neo4jGraphStore:
                     record["chunk_id"]
                     for record in session.run(
                         """
-                    UNWIND $seed_names AS seed_name
-                    MATCH (c:Chunk {dataset_id: $dataset_id})-[:MENTIONS]->(e:Entity {dataset_id: $dataset_id})
-                    WHERE toLower(e.name) = toLower(seed_name)
-                    RETURN DISTINCT c.chunk_id AS chunk_id LIMIT $max_chunks
+                    UNWIND $seed_keys AS seed_key
+                    MATCH (e:Entity {dataset_id: $dataset_id, key: seed_key})
+                    MATCH (c:Chunk {dataset_id: $dataset_id})-[:MENTIONS]->(e)
+                    RETURN DISTINCT c.chunk_id AS chunk_id ORDER BY chunk_id LIMIT $max_chunks
                     """,
                         dataset_id=dataset_id,
-                        seed_names=seed_names,
+                        seed_keys=seed_keys,
                         max_chunks=max_chunks,
                     )
                 ]

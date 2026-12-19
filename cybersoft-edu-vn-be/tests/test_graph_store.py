@@ -39,3 +39,14 @@ def test_graph_store_preserves_explicit_ca_bundle(monkeypatch) -> None:
     graph_store.Neo4jGraphStore("neo4j+s://example.test", "neo4j", "secret")
 
     assert captured["ssl_cert_file"] == "/custom/ca.pem"
+
+
+def test_retrieve_with_no_usable_seed_names_skips_the_database(monkeypatch) -> None:
+    class ExplodingDriver(FakeDriver):
+        def session(self, **kwargs):
+            raise AssertionError("database should not be queried")
+
+    monkeypatch.setattr(graph_store.GraphDatabase, "driver", lambda uri, auth: ExplodingDriver())
+    store = graph_store.Neo4jGraphStore("bolt://example.test", "neo4j", "secret")
+
+    assert store.retrieve(dataset_id="d", seed_names=["  "], max_hops=2, max_facts=5, max_chunks=2) == ([], [])

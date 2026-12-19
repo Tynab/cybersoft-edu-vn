@@ -7,7 +7,9 @@ from typing import Any, Protocol
 
 from .chunking import chunk_text
 from .course_catalog import course_by_id, get_courses
+from .keys import entity_key
 from .schemas import (
+    MAX_DOCUMENT_CHARS,
     AdvisorRecommendation,
     AdvisorRequest,
     AdvisorResponse,
@@ -48,6 +50,10 @@ class GraphRAGService:
         return self._ai
 
     def ingest(self, *, dataset_id: str, title: str, text: str, document_id: str | None = None) -> IngestResponse:
+        if not text.strip():
+            raise ValueError("The document contains no text")
+        if len(text) > MAX_DOCUMENT_CHARS:
+            raise ValueError(f"The document is too long (max {MAX_DOCUMENT_CHARS:,} characters)")
         doc_id = _document_id(document_id, title, text)
         chunks = chunk_text(doc_id, text, self._chunk_size, self._chunk_overlap)
         prepared: list[dict[str, Any]] = []
@@ -58,12 +64,12 @@ class GraphRAGService:
             extraction = _normalize_extraction(
                 self._ai.extract_graph(title=title, chunk_id=chunk.chunk_id, text=chunk.text)
             )
-            entities = [{**entity.model_dump(), "key": _entity_key(entity.name)} for entity in extraction.entities]
+            entities = [{**entity.model_dump(), "key": entity_key(entity.name)} for entity in extraction.entities]
             relationships = [
                 {
                     **relationship.model_dump(),
-                    "source_key": _entity_key(relationship.source),
-                    "target_key": _entity_key(relationship.target),
+                    "source_key": entity_key(relationship.source),
+                    "target_key": entity_key(relationship.target),
                 }
                 for relationship in extraction.relationships
             ]
@@ -202,21 +208,17 @@ def _document_id(value: str | None, title: str, text: str) -> str:
     return f"doc-{digest}"
 
 
-def _entity_key(name: str) -> str:
-    return " ".join(unicodedata.normalize("NFKC", name).casefold().split())
-
-
 def _normalize_extraction(extraction: GraphExtraction) -> GraphExtraction:
     entities_by_key = {}
     for entity in extraction.entities:
-        key = _entity_key(entity.name)
+        key = entity_key(entity.name)
         if key and key not in entities_by_key:
             entities_by_key[key] = entity
 
     relationships = []
     for relationship in extraction.relationships:
-        source = entities_by_key.get(_entity_key(relationship.source))
-        target = entities_by_key.get(_entity_key(relationship.target))
+        source = entities_by_key.get(entity_key(relationship.source))
+        target = entities_by_key.get(entity_key(relationship.target))
         if source is None or target is None:
             continue
         relationships.append(relationship.model_copy(update={"source": source.name, "target": target.name}))

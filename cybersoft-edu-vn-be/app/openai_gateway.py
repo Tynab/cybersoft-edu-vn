@@ -1,19 +1,33 @@
 from __future__ import annotations
 
+from typing import Any
+
 from openai import OpenAI
 
 from .schemas import Course, CourseSelection, EntitySelection, GraphExtraction, GraphFact, SourceChunk
 
+MAX_COURSE_RECOMMENDATIONS = 2
+
 
 class OpenAIGateway:
-    def __init__(self, api_key: str, model: str) -> None:
-        self._client = OpenAI(api_key=api_key)
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        *,
+        reasoning_effort: str = "low",
+        timeout: float = 60.0,
+        client: Any | None = None,
+    ) -> None:
+        self._client = client or OpenAI(api_key=api_key, timeout=timeout, max_retries=2)
         self._model = model
+        # Only reasoning models (gpt-5, o-series) accept this option; leave it empty for e.g. gpt-4o-mini.
+        self._options: dict[str, Any] = {"reasoning": {"effort": reasoning_effort}} if reasoning_effort else {}
 
     def extract_graph(self, *, title: str, chunk_id: str, text: str) -> GraphExtraction:
         response = self._client.responses.parse(
             model=self._model,
-            reasoning={"effort": "low"},
+            **self._options,
             input=[
                 {
                     "role": "system",
@@ -39,7 +53,7 @@ class OpenAIGateway:
             return []
         response = self._client.responses.parse(
             model=self._model,
-            reasoning={"effort": "low"},
+            **self._options,
             input=[
                 {
                     "role": "system",
@@ -81,7 +95,7 @@ class OpenAIGateway:
         )
         response = self._client.responses.parse(
             model=self._model,
-            reasoning={"effort": "low"},
+            **self._options,
             input=[
                 {
                     "role": "system",
@@ -103,7 +117,7 @@ class OpenAIGateway:
         allowed = {course.id for course in courses}
         return list(
             dict.fromkeys(course_id for course_id in response.output_parsed.course_ids if course_id in allowed)
-        )[:2]
+        )[:MAX_COURSE_RECOMMENDATIONS]
 
     def answer(self, question: str, facts: list[GraphFact], sources: list[SourceChunk]) -> str:
         fact_lines = [
@@ -114,7 +128,7 @@ class OpenAIGateway:
         context = "GRAPH FACTS\n" + "\n".join(fact_lines) + "\n\nSOURCE CHUNKS\n" + "\n\n".join(source_lines)
         response = self._client.responses.create(
             model=self._model,
-            reasoning={"effort": "low"},
+            **self._options,
             input=[
                 {
                     "role": "system",

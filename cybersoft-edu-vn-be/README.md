@@ -1,6 +1,6 @@
-# Graph RAG Backend
+# cybersoft-edu-vn-be
 
-Backend này nâng cấp notebook `OpenAI_với_RAG.ipynb` từ vector similarity RAG thành Graph RAG thực sự:
+API Graph RAG cho trợ lý tư vấn khóa học CareerPath (FastAPI, OpenAI, Neo4j). Luồng xử lý:
 
 1. Đọc và chia nhỏ tài liệu.
 2. Dùng OpenAI Structured Outputs để trích xuất entity và relationship có evidence.
@@ -21,26 +21,14 @@ graph LR
 
 Mọi node và edge đều có `dataset_id`, nên nhiều bộ tài liệu có thể dùng chung một Neo4j database mà không trộn dữ liệu.
 
-## Chạy nhanh bằng Docker
+## Chạy
+
+Cách nhanh nhất là chạy cả stack bằng Docker Compose ở thư mục gốc, xem [README chính](../README.md).
+
+Chạy riêng backend (cần một Neo4j 5 đang chạy):
 
 ```bash
-cd "11.2 Graph RAG Implementation"
-cp .env.example .env
-# sửa OPENAI_API_KEY, NEO4J_URI, NEO4J_USERNAME và NEO4J_PASSWORD của Neo4j Aura trong .env
-docker compose up --build -d
-```
-
-Docker Compose kết nối trực tiếp Neo4j Aura và khởi tạo course catalog mẫu. Sau khi chạy:
-
-- Swagger UI: <http://localhost:8000/docs>
-- Health check: <http://localhost:8000/health>
-
-## Chạy local
-
-Khởi động một Neo4j 5.x trước, sau đó:
-
-```bash
-cd "11.2 Graph RAG Implementation/backend"
+cd cybersoft-edu-vn-be
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements-dev.txt
@@ -48,17 +36,24 @@ cp .env.example .env
 uvicorn app.main:app --reload
 ```
 
+- Swagger UI: <http://localhost:8000/docs>
+- Health check: <http://localhost:8000/health>
+
 ## API
 
-### Course Advisor demo
+Các endpoint công khai: `GET /health`, `GET /v1/courses`, `POST /v1/advisor/chat`.
 
-Seed the curated four-course catalog once before calling the advisor. The script is idempotent, only writes `cybersoft-courses`, and does not call OpenAI:
+Các endpoint quản trị (nạp tài liệu, `/v1/query`, `/v1/graph`) cần header `X-API-Key` bằng giá trị `ADMIN_API_KEY`. Nếu `ADMIN_API_KEY` để trống, các endpoint này trả về 503. Ví dụ bên dưới giả định đã `export ADMIN_API_KEY=...`.
+
+### Tư vấn khóa học
+
+Nạp catalog 4 khóa học một lần trước khi gọi advisor (hoặc đặt `SEED_COURSE_CATALOG=true`). Script chạy lại nhiều lần vẫn an toàn, chỉ ghi vào dataset `cybersoft-courses` và không gọi OpenAI:
 
 ```bash
-python -m app.seed --dataset-id cybersoft-courses
+python -m app.seed
 ```
 
-Then use:
+Sau đó:
 
 ```bash
 curl http://localhost:8000/v1/courses
@@ -70,12 +65,13 @@ curl -X POST http://localhost:8000/v1/advisor/chat \
   }'
 ```
 
-`/v1/advisor/chat` first selects up to two candidate courses from the curated catalog, then retrieves their Neo4j facts/chunks and answers only from that Graph RAG evidence. It returns course cards and source chunks alongside the answer for the frontend.
+`/v1/advisor/chat` chọn tối đa hai khóa phù hợp trong catalog, lấy dữ kiện và đoạn nguồn của chúng từ Neo4j rồi chỉ trả lời dựa trên bằng chứng đó. Response gồm câu trả lời, thẻ khóa học gợi ý và các đoạn nguồn. Endpoint này chỉ đọc dataset `cybersoft-courses` và bị giới hạn theo `ADVISOR_RATE_LIMIT_PER_MINUTE` (vượt quá trả về 429).
 
 ### Ingest text
 
 ```bash
 curl -X POST http://localhost:8000/v1/documents/text \
+  -H "X-API-Key: $ADMIN_API_KEY" \
   -H 'Content-Type: application/json' \
   -d '{
     "dataset_id": "business-demo",
@@ -89,10 +85,11 @@ Gửi lại cùng `dataset_id` + `document_id` sẽ thay thế graph facts của
 
 ### Upload file
 
-Hỗ trợ `.txt`, `.md`, `.pdf`, `.docx`, `.csv`, `.xlsx`, `.html`:
+Hỗ trợ `.txt`, `.md`, `.pdf`, `.docx`, `.csv`, `.xlsx`, `.html`, `.htm`, tối đa `MAX_UPLOAD_MB` (mặc định 20 MB). File hỏng hoặc có mật khẩu trả về 422:
 
 ```bash
 curl -X POST http://localhost:8000/v1/documents/upload \
+  -H "X-API-Key: $ADMIN_API_KEY" \
   -F 'dataset_id=business-demo' \
   -F 'file=@./report.pdf'
 ```
@@ -101,6 +98,7 @@ curl -X POST http://localhost:8000/v1/documents/upload \
 
 ```bash
 curl -X POST http://localhost:8000/v1/query \
+  -H "X-API-Key: $ADMIN_API_KEY" \
   -H 'Content-Type: application/json' \
   -d '{
     "dataset_id": "business-demo",
@@ -116,22 +114,33 @@ Response trả về `answer`, `seed_entities`, đường graph trong `facts`, v�
 ### Lấy graph để visualize
 
 ```bash
-curl 'http://localhost:8000/v1/graph?dataset_id=business-demo&limit=500'
+curl -H "X-API-Key: $ADMIN_API_KEY" 'http://localhost:8000/v1/graph?dataset_id=business-demo&limit=500'
 ```
 
 ## Test
 
-Test dùng fake OpenAI/Neo4j nên không tiêu tốn API credit và không cần database đang chạy:
+Unit test dùng OpenAI và Neo4j giả nên không tốn API credit và không cần database:
 
 ```bash
+ruff check . && ruff format --check .
 pytest -q
 ```
+
+Test Cypher trên Neo4j thật (`tests/test_graph_store_integration.py`) chỉ chạy khi có `NEO4J_TEST_URI`; CI tự dựng Neo4j cho bước này:
+
+```bash
+NEO4J_TEST_URI=bolt://localhost:7687 NEO4J_TEST_PASSWORD=... pytest -q
+```
+
+Test tự xóa dữ liệu của mình sau khi chạy, nhưng vẫn nên dùng một database riêng để test.
 
 ## Lưu ý production
 
 - Endpoint ingest hiện chạy đồng bộ theo từng chunk để dễ quan sát lỗi và kiểm soát rate limit. Với tài liệu lớn, nên đưa ingest vào job queue.
 - Entity catalog được giới hạn 1.000 entity/request. Với graph lớn, nên thêm candidate retrieval bằng Neo4j full-text/vector index trước bước LLM entity linking.
-- API chưa có authentication/tenant authorization; cần bổ sung trước khi public Internet.
+- Các endpoint quản trị dùng một khóa chung `ADMIN_API_KEY`, chưa phân quyền theo người dùng hay theo dataset.
+- Giới hạn tần suất của advisor lưu trong bộ nhớ một tiến trình; khi chạy nhiều instance nên giới hạn ở reverse proxy.
+- Lỗi từ OpenAI trả về 502, lỗi kết nối Neo4j trả về 503, chi tiết lỗi chỉ ghi trong log server.
 - Citation được grounding bằng `chunk_id`; frontend nên hiển thị `sources` thay vì chỉ hiển thị câu trả lời.
 
 ## Khắc phục lỗi Neo4j Aura routing/TLS

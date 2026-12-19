@@ -37,11 +37,21 @@ class EntitySelection(StrictModel):
     entity_names: list[str]
 
 
+MAX_DOCUMENT_CHARS = 1_000_000
+
+
 class TextDocumentRequest(StrictModel):
     dataset_id: str = Field(default="default", min_length=1, max_length=100)
     title: str = Field(min_length=1, max_length=300)
-    text: str = Field(min_length=1)
+    text: str = Field(min_length=1, max_length=MAX_DOCUMENT_CHARS)
     document_id: str | None = Field(default=None, max_length=200)
+
+    @field_validator("title", "text")
+    @classmethod
+    def reject_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
 
 
 class IngestResponse(StrictModel):
@@ -120,11 +130,12 @@ class Course(StrictModel):
 
 class ChatMessage(StrictModel):
     role: Literal["user", "assistant"]
-    content: str = Field(min_length=1, max_length=4_000)
+    content: str = Field(min_length=1, max_length=8_000)
 
 
 class AdvisorRequest(StrictModel):
-    dataset_id: str = Field(default="cybersoft-courses", min_length=1, max_length=100)
+    # The public advisor only ever reads the curated course catalog, never uploaded datasets.
+    dataset_id: Literal["cybersoft-courses"] = "cybersoft-courses"
     message: str = Field(min_length=1, max_length=4_000)
     history: list[ChatMessage] = Field(default_factory=list, max_length=12)
 
