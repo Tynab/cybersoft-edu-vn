@@ -1,0 +1,87 @@
+[
+  {
+    "id": "data-analytics-prediction",
+    "title": "Chuyên gia phân tích & dự đoán dữ liệu",
+    "short_description": "Lộ trình Data Analyst/Data Science từ nền tảng Python đến phân tích và dự đoán dữ liệu.",
+    "duration": "6–8 tháng",
+    "level": "Từ cơ bản",
+    "accent": "violet",
+    "skills": [
+      "Python",
+      "SQL",
+      "Power BI",
+      "ETL",
+      "Pandas",
+      "Machine Learning"
+    ],
+    "careers": [
+      "Data Analyst",
+      "Data Scientist",
+      "ML Engineer"
+    ]
+  },
+  {
+    "id": "java-backend-cloud",
+    "title": "Bootcamp Back-End Java Spring, Cloud & Microservice",
+    "short_description": "Lộ trình Java backend thực chiến, đi từ tư duy lập trình đến Spring, Cloud và Microservice.",
+    "duration": "6,5 tháng",
+    "level": "Từ con số 0",
+    "accent": "orange",
+    "skills": [
+      "Java",
+      "Spring Boot",
+      "REST API",
+      "Docker",
+      "Microservice",
+      "Cloud"
+    ],
+    "careers": [
+      "Java Back-End Developer",
+      "Java Spring Developer",
+      "API Developer"
+    ]
+  },
+  {
+    "id": "fullstack-javascript",
+    "title": "Bootcamp Full-Stack Website JavaScript",
+    "short_description": "Lộ trình xây website hoàn chỉnh từ Front-End đến Back-End, DevOps và dự án thực tế.",
+    "duration": "7,5 tháng",
+    "level": "Từ con số 0",
+    "accent": "blue",
+    "skills": [
+      "HTML/CSS",
+      "JavaScript",
+      "ReactJS",
+      "Node.js",
+      "REST API",
+      "DevOps"
+    ],
+    "careers": [
+      "Front-End Developer",
+      "Full-Stack Developer",
+      "Web Developer"
+    ]
+  },
+  {
+    "id": "mlops-cloud-ai",
+    "title": "MLOps/Cloud – Triển khai AI",
+    "short_description": "Thực hành triển khai, vận hành và giám sát mô hình AI/ML trên môi trường Cloud.",
+    "duration": "2,5 tháng",
+    "level": "Định hướng triển khai AI",
+    "accent": "emerald",
+    "skills": [
+      "MLOps",
+      "Docker",
+      "CI/CD",
+      "MLflow",
+      "Airflow",
+      "DVC",
+      "Cloud"
+    ],
+    "careers": [
+      "MLOps Engineer",
+      "ML Engineer",
+      "AI Deployment Engineer"
+    ]
+  }
+]

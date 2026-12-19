@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from typing import Any
 
 import certifi
@@ -9,8 +10,10 @@ from neo4j import GraphDatabase
 from .keys import entity_key
 from .schemas import GraphFact, GraphResponse, SourceChunk
 
-# Upper bound on expanded paths per query so dense graphs cannot make a multi-hop query explode.
-PATHS_PER_FACT = 25
+# Upper bound on expanded paths per seed entity so dense graphs cannot make a multi-hop query explode.
+PATHS_PER_FACT = 10
+ENTITY_FULLTEXT_INDEX = "graphrag_entity_name_text"
+MAX_SEARCH_TERMS = 32
 
 
 class Neo4jGraphStore:
@@ -19,7 +22,14 @@ class Neo4jGraphStore:
         # publicly trusted certificate, so point OpenSSL at certifi's CA bundle
         # while preserving an explicitly configured SSL_CERT_FILE.
         os.environ.setdefault("SSL_CERT_FILE", certifi.where())
-        self._driver = GraphDatabase.driver(uri, auth=(username, password))
+        self._driver = GraphDatabase.driver(
+            uri,
+            auth=(username, password),
+            # Fail fast when Neo4j is unreachable instead of holding a worker thread for a minute.
+            connection_timeout=5.0,
+            connection_acquisition_timeout=10.0,
+            max_transaction_retry_time=15.0,
+        )
         self._database = database
 
     def close(self) -> None:
@@ -41,10 +51,12 @@ class Neo4jGraphStore:
             "CREATE CONSTRAINT graphrag_chunk IF NOT EXISTS FOR (c:Chunk) REQUIRE (c.dataset_id, c.chunk_id) IS UNIQUE",
             "CREATE CONSTRAINT graphrag_entity IF NOT EXISTS FOR (e:Entity) REQUIRE (e.dataset_id, e.key) IS UNIQUE",
             "CREATE INDEX graphrag_entity_name IF NOT EXISTS FOR (e:Entity) ON (e.dataset_id, e.name)",
+            f"CREATE FULLTEXT INDEX {ENTITY_FULLTEXT_INDEX} IF NOT EXISTS FOR (e:Entity) ON EACH [e.name]",
         ]
         with self._driver.session(database=self._database) as session:
             for statement in statements:
                 session.run(statement).consume()
+            session.run("CALL db.awaitIndexes(300)").consume()
 
     def replace_document(
         self,
@@ -67,12 +79,28 @@ class Neo4jGraphStore:
     def _replace_document_tx(
         tx: Any, dataset_id: str, document_id: str, title: str, chunks: list[dict[str, Any]]
     ) -> None:
+        # Writing the document node first takes its lock, so two ingests of the same document run one
+        # after the other instead of interleaving their deletes and inserts.
+        previous_keys = tx.run(
+            """
+            MERGE (d:Document {dataset_id: $dataset_id, document_id: $document_id})
+            SET d.title = $title, d.updated_at = datetime()
+            WITH d
+            OPTIONAL MATCH (d)-[:CONTAINS]->(:Chunk)-[:MENTIONS]->(e:Entity)
+            RETURN collect(DISTINCT e.key) AS keys
+            """,
+            dataset_id=dataset_id,
+            document_id=document_id,
+            title=title,
+        ).single()["keys"]
+        # A RELATED edge always joins two entities mentioned by the chunk it came from, so walking from the
+        # old chunks finds every edge to delete without scanning the whole relationship store.
         tx.run(
             """
-            MATCH (d:Document {dataset_id: $dataset_id, document_id: $document_id})-[:CONTAINS]->(old:Chunk)
-            WITH collect(old.chunk_id) AS old_chunk_ids
-            MATCH ()-[r:RELATED {dataset_id: $dataset_id}]->()
-            WHERE r.chunk_id IN old_chunk_ids
+            MATCH (:Document {dataset_id: $dataset_id, document_id: $document_id})-[:CONTAINS]->(old:Chunk)
+            MATCH (old)-[:MENTIONS]->(:Entity)-[r:RELATED {dataset_id: $dataset_id}]-(:Entity)
+            WHERE r.chunk_id = old.chunk_id
+            WITH DISTINCT r
             DELETE r
             """,
             dataset_id=dataset_id,
@@ -80,20 +108,11 @@ class Neo4jGraphStore:
         ).consume()
         tx.run(
             """
-            MATCH (d:Document {dataset_id: $dataset_id, document_id: $document_id})-[:CONTAINS]->(old:Chunk)
+            MATCH (:Document {dataset_id: $dataset_id, document_id: $document_id})-[:CONTAINS]->(old:Chunk)
             DETACH DELETE old
             """,
             dataset_id=dataset_id,
             document_id=document_id,
-        ).consume()
-        tx.run(
-            """
-            MERGE (d:Document {dataset_id: $dataset_id, document_id: $document_id})
-            SET d.title = $title, d.updated_at = datetime()
-            """,
-            dataset_id=dataset_id,
-            document_id=document_id,
-            title=title,
         ).consume()
 
         for chunk in chunks:
@@ -139,17 +158,49 @@ class Neo4jGraphStore:
                 relationships=chunk["relationships"],
             ).consume()
 
+        # Only entities the old version mentioned can have become orphans. Writing each one first takes its
+        # lock, so a concurrent ingest that is adding a mention to it commits before we decide to delete it.
         tx.run(
             """
-            MATCH (e:Entity {dataset_id: $dataset_id})
-            WHERE NOT (e)<-[:MENTIONS]-(:Chunk {dataset_id: $dataset_id})
+            UNWIND $keys AS key
+            MATCH (e:Entity {dataset_id: $dataset_id, key: key})
+            SET e.checked_at = datetime()
+            WITH e
+            WHERE NOT (e)<-[:MENTIONS]-(:Chunk)
             DETACH DELETE e
             """,
             dataset_id=dataset_id,
+            keys=previous_keys,
         ).consume()
 
-    def entity_catalog(self, dataset_id: str, limit: int = 1_000) -> list[str]:
+    def entity_catalog(self, dataset_id: str, question: str | None = None, limit: int = 1_000) -> list[str]:
+        """Entity names the model may pick as seeds.
+
+        Small datasets send every name. Larger ones send the names that best match the question in the
+        full-text index, so entities late in the alphabet are still reachable.
+        """
         with self._driver.session(database=self._database) as session:
+            total = session.run(
+                "MATCH (e:Entity {dataset_id: $dataset_id}) RETURN count(e) AS total", dataset_id=dataset_id
+            ).single()["total"]
+            search = _fulltext_query(question or "")
+            if total > limit and search:
+                matches = [
+                    record["name"]
+                    for record in session.run(
+                        """
+                        CALL db.index.fulltext.queryNodes($index, $search) YIELD node, score
+                        WHERE node.dataset_id = $dataset_id
+                        RETURN node.name AS name ORDER BY score DESC LIMIT $limit
+                        """,
+                        index=ENTITY_FULLTEXT_INDEX,
+                        search=search,
+                        dataset_id=dataset_id,
+                        limit=limit,
+                    )
+                ]
+                if matches:
+                    return matches
             result = session.run(
                 """
                 MATCH (e:Entity {dataset_id: $dataset_id})
@@ -173,17 +224,29 @@ class Neo4jGraphStore:
         seed_keys = list(dict.fromkeys(entity_key(name) for name in seed_names if name.strip()))
         if not seed_keys:
             return [], []
+        # Each seed gets its own path budget and its facts are ranked by distance. The final list takes
+        # rank 0 of every seed, then rank 1, and so on, so one well-connected seed cannot crowd out the rest.
         query = f"""
             UNWIND $seed_keys AS seed_key
-            MATCH (seed:Entity {{dataset_id: $dataset_id, key: seed_key}})
-            MATCH path=(seed)-[:RELATED*1..{hop_count}]-(other:Entity {{dataset_id: $dataset_id}})
-            WITH path LIMIT $max_paths
-            UNWIND relationships(path) AS rel
-            WITH DISTINCT rel
+            CALL {{
+                WITH seed_key
+                MATCH (seed:Entity {{dataset_id: $dataset_id, key: seed_key}})
+                MATCH path=(seed)-[:RELATED*1..{hop_count}]-(:Entity {{dataset_id: $dataset_id}})
+                WITH path LIMIT $paths_per_seed
+                UNWIND relationships(path) AS rel
+                WITH rel, min(length(path)) AS distance
+                ORDER BY distance, rel.chunk_id, rel.type
+                LIMIT $max_facts
+                WITH collect(rel) AS rels
+                UNWIND range(0, size(rels) - 1) AS rank
+                RETURN rels[rank] AS rel, rank
+            }}
+            WITH rel, min(rank) AS rank
+            ORDER BY rank, rel.chunk_id, rel.type
+            LIMIT $max_facts
             RETURN startNode(rel).name AS source, rel.type AS relationship,
                    endNode(rel).name AS target, rel.evidence AS evidence,
                    rel.chunk_id AS chunk_id
-            LIMIT $max_facts
         """
         with self._driver.session(database=self._database) as session:
             facts = [
@@ -193,7 +256,7 @@ class Neo4jGraphStore:
                     dataset_id=dataset_id,
                     seed_keys=seed_keys,
                     max_facts=max_facts,
-                    max_paths=max_facts * PATHS_PER_FACT,
+                    paths_per_seed=max_facts * PATHS_PER_FACT,
                 )
             ]
             chunk_ids = list(dict.fromkeys(fact.chunk_id for fact in facts))[:max_chunks]
@@ -260,3 +323,9 @@ class Neo4jGraphStore:
                 )
             ]
         return GraphResponse(nodes=nodes, edges=edges)
+
+
+def _fulltext_query(question: str) -> str:
+    """Turn free text into a safe Lucene query: plain words joined with OR, no operators or syntax."""
+    words = [word for word in re.findall(r"\w+", question.casefold()) if len(word) > 1]
+    return " OR ".join(list(dict.fromkeys(words))[:MAX_SEARCH_TERMS])

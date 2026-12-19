@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import threading
 import time
 from collections import deque
@@ -43,3 +44,18 @@ class SlidingWindowRateLimiter:
         stale = [key for key, hits in self._hits.items() if not hits or now - hits[-1] >= self._window]
         for key in stale:
             del self._hits[key]
+
+
+def client_key(host: str | None) -> str:
+    """Bucket IPv6 clients by their /64 network: one subscriber usually gets a whole /64."""
+    if not host:
+        return "unknown"
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped:
+            return str(address.ipv4_mapped)
+        return str(ipaddress.IPv6Network(f"{address}/64", strict=False))
+    return str(address)

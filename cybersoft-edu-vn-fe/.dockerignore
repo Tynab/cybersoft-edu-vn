@@ -7,3 +7,4 @@ coverage
 !.env.local.example
 .git
 README.md
+AGENTS.md

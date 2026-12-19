@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.course_catalog import get_courses
+from app.gateway_errors import AIResponseError
 from app.openai_gateway import OpenAIGateway
 from app.schemas import CourseSelection, EntitySelection, GraphExtraction, GraphFact, SourceChunk
 
@@ -75,7 +76,7 @@ def test_reasoning_option_can_be_disabled_for_non_reasoning_models() -> None:
     ],
 )
 def test_missing_structured_output_raises(call) -> None:
-    with pytest.raises(RuntimeError, match="no parsed"):
+    with pytest.raises(AIResponseError, match="no parsed"):
         call(gateway(FakeResponses(parsed=None)))
 
 
@@ -83,3 +84,32 @@ def test_extract_graph_returns_parsed_output() -> None:
     extraction = GraphExtraction(entities=[], relationships=[])
 
     assert gateway(FakeResponses(extraction)).extract_graph(title="T", chunk_id="c", text="x") is extraction
+
+
+class RaisingResponses(FakeResponses):
+    def parse(self, **kwargs):
+        GraphExtraction.model_validate({"entities": "not a list", "relationships": []})
+
+
+def test_invalid_structured_output_becomes_ai_response_error() -> None:
+    with pytest.raises(AIResponseError, match="did not match GraphExtraction"):
+        gateway(RaisingResponses()).extract_graph(title="T", chunk_id="c", text="x")
+
+
+def test_every_call_caps_output_tokens() -> None:
+    responses = FakeResponses(EntitySelection(entity_names=[]), text="ok")
+    g = gateway(responses)
+
+    g.select_entities("?", ["A"])
+    g.answer("?", [], [])
+
+    assert all(call["max_output_tokens"] > 0 for call in responses.calls)
+
+
+def test_answer_can_omit_chunk_citations_and_rejects_empty_text() -> None:
+    responses = FakeResponses(text="Trả lời")
+    gateway(responses).answer("?", [], [], cite_sources=False)
+
+    assert "Do not mention chunk ids" in responses.calls[0]["input"][0]["content"]
+    with pytest.raises(AIResponseError, match="empty answer"):
+        gateway(FakeResponses(text="  ")).answer("?", [], [])

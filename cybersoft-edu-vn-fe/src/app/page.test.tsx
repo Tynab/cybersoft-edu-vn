@@ -19,7 +19,7 @@ const advisorAnswer = {
 };
 
 function mockApi(advisor: () => Promise<Response>) {
-  const fetchMock = vi.fn((url: string) => {
+  const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>((url) => {
     if (url.endsWith("/v1/courses")) return Promise.reject(new TypeError("offline"));
     return advisor();
   });
@@ -47,7 +47,7 @@ describe("Home", () => {
     await user.type(screen.getByLabelText("Câu hỏi cho advisor"), "Mình muốn học backend");
     await user.click(screen.getByRole("button", { name: "Gửi câu hỏi" }));
 
-    expect(await screen.findByText(advisorAnswer.answer)).toBeInTheDocument();
+    expect(await screen.findByText("Bạn nên học Java Spring.")).toBeInTheDocument();
     expect(screen.getByText("Mình muốn học backend")).toBeInTheDocument();
     const results = screen.getByRole("region", { name: "Đề xuất cho bạn" });
     expect(within(results).getByText("Phù hợp với Java Back-End Developer.")).toBeInTheDocument();
@@ -67,6 +67,33 @@ describe("Home", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Dịch vụ AI tạm thời lỗi.");
     await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
+  });
+
+  it("puts a failed question back in the input and leaves it out of the next request", async () => {
+    const user = userEvent.setup();
+    let attempt = 0;
+    const fetchMock = mockApi(async () => {
+      attempt += 1;
+      if (attempt === 1) return new Response("", { status: 503 });
+      return new Response(JSON.stringify(advisorAnswer), { status: 200 });
+    });
+    render(<Home />);
+    const input = screen.getByLabelText("Câu hỏi cho advisor");
+
+    await user.type(input, "Câu hỏi đầu tiên");
+    await user.click(screen.getByRole("button", { name: "Gửi câu hỏi" }));
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(input).toHaveValue("Câu hỏi đầu tiên");
+    expect(screen.queryByText("Câu hỏi đầu tiên", { selector: ".message" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Gửi lại" }));
+
+    expect(await screen.findByText("Bạn nên học Java Spring.")).toBeInTheDocument();
+    const advisorCalls = fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/v1/advisor/chat"));
+    const lastBody = JSON.parse(String(advisorCalls.at(-1)?.[1]?.body));
+    expect(lastBody.history).toEqual([]);
+    expect(lastBody.message).toBe("Câu hỏi đầu tiên");
   });
 
   it("prefills the question when a course card is clicked", async () => {

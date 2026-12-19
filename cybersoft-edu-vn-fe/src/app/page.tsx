@@ -1,7 +1,7 @@
 "use client";
 
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { MAX_MESSAGE_LENGTH, askAdvisor, getCourses } from "@/lib/api";
+import { MAX_MESSAGE_LENGTH, askAdvisor, getCourses, stripCitations } from "@/lib/api";
 import { courseSymbols, fallbackCourses } from "@/lib/courses";
 import type { AdvisorResponse, ChatMessage, Course } from "@/lib/types";
 
@@ -18,6 +18,7 @@ export default function Home() {
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [failedMessage, setFailedMessage] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const chatBodyRef = useRef<HTMLDivElement>(null);
 
@@ -50,12 +51,19 @@ export default function Home() {
     setMessages(nextMessages);
     setInput("");
     setError("");
+    setFailedMessage("");
     setLoading(true);
     try {
       const response = await askAdvisor(message, history);
+      const reply = stripCitations(response.answer) || "Advisor chưa có câu trả lời cho câu hỏi này.";
       setAnswer(response);
-      setMessages([...nextMessages, { role: "assistant", content: response.answer }]);
+      setMessages([...nextMessages, { role: "assistant", content: reply }]);
     } catch (err) {
+      // Take the unanswered question back out of the conversation so it is not sent as history,
+      // and give it back to the user to edit or resend.
+      setMessages(history);
+      setInput(message);
+      setFailedMessage(message);
       setError(err instanceof Error ? err.message : "Có lỗi khi kết nối advisor.");
     } finally {
       setLoading(false);
@@ -174,7 +182,7 @@ export default function Home() {
                 ))}
               </div>
               <button type="button" onClick={() => askAboutCourse(course)} aria-label={`Hỏi advisor về ${course.title}`}>
-                Xem lộ trình <span aria-hidden="true">→</span>
+                Hỏi advisor <span aria-hidden="true">→</span>
               </button>
             </article>
           ))}
@@ -241,15 +249,21 @@ export default function Home() {
                 </div>
               ))}
               {loading && (
-                <div className="message assistant typing" role="status" aria-label="Advisor đang trả lời">
-                  <i />
-                  <i />
-                  <i />
+                <div className="message assistant typing" role="status">
+                  <span className="sr-only">Advisor đang trả lời</span>
+                  <i aria-hidden="true" />
+                  <i aria-hidden="true" />
+                  <i aria-hidden="true" />
                 </div>
               )}
               {error && (
                 <p className="chat-error" role="alert">
                   {error}
+                  {failedMessage && (
+                    <button type="button" className="chat-retry" onClick={() => sendQuestion(undefined, failedMessage)}>
+                      Gửi lại
+                    </button>
+                  )}
                 </p>
               )}
             </div>

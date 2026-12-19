@@ -3,8 +3,10 @@ from __future__ import annotations
 import hmac
 import logging
 from contextlib import asynccontextmanager
+from functools import partial
 from typing import Annotated, Any
 
+import anyio
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,10 +14,12 @@ from fastapi.responses import JSONResponse
 from neo4j.exceptions import DriverError, Neo4jError
 from openai import OpenAIError
 
+from .body_limit import BodySizeLimitMiddleware
 from .config import COURSE_DATASET_ID, Settings
 from .course_catalog import get_courses
 from .file_loader import UnreadableDocumentError, extract_text
-from .rate_limit import SlidingWindowRateLimiter
+from .gateway_errors import AIResponseError
+from .rate_limit import SlidingWindowRateLimiter, client_key
 from .schemas import (
     AdvisorRequest,
     AdvisorResponse,
@@ -32,6 +36,9 @@ from .service import CourseAdvisorService, GraphRAGService
 logger = logging.getLogger(__name__)
 
 API_KEY_HEADER = "X-API-Key"
+JSON_BODY_LIMIT = 64 * 1024
+UPLOAD_PATH = "/v1/documents/upload"
+ADMIN_PATHS = frozenset({"/v1/documents/text", UPLOAD_PATH, "/v1/query", "/v1/graph"})
 
 
 def create_app(
@@ -43,6 +50,11 @@ def create_app(
 ) -> FastAPI:
     configured = settings or Settings.from_env()
     advisor_limiter = SlidingWindowRateLimiter(configured.advisor_rate_limit_per_minute)
+    advisor_global_limiter = SlidingWindowRateLimiter(configured.advisor_global_rate_limit_per_minute)
+    # Advisor calls wait on OpenAI for seconds. Give them their own bounded pool so they can never
+    # starve the shared thread pool that health checks, ingest and queries use.
+    advisor_slots = anyio.CapacityLimiter(configured.advisor_max_concurrency)
+    health_slots = anyio.CapacityLimiter(2)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -72,6 +84,7 @@ def create_app(
                     configured.openai_model,
                     reasoning_effort=configured.openai_reasoning_effort,
                     timeout=configured.openai_timeout_seconds,
+                    max_retries=configured.openai_max_retries,
                 ),
                 configured.chunk_size,
                 configured.chunk_overlap,
@@ -98,6 +111,11 @@ def create_app(
         lifespan=lifespan,
     )
     app.add_middleware(
+        BodySizeLimitMiddleware,
+        default_limit=JSON_BODY_LIMIT,
+        path_limits={UPLOAD_PATH: configured.max_upload_mb * 1024 * 1024 + JSON_BODY_LIMIT},
+    )
+    app.add_middleware(
         CORSMiddleware,
         allow_origins=list(configured.cors_origins),
         allow_credentials=False,
@@ -112,25 +130,48 @@ def create_app(
             status_code=502, content={"detail": "Dịch vụ AI tạm thời không phản hồi. Vui lòng thử lại."}
         )
 
+    @app.exception_handler(AIResponseError)
+    async def ai_response_error_handler(_: Request, exc: AIResponseError) -> JSONResponse:
+        logger.error("OpenAI returned an unusable response: %s", exc)
+        detail = "Dịch vụ AI trả về kết quả không hợp lệ, vui lòng thử lại."
+        return JSONResponse(status_code=502, content={"detail": detail})
+
     @app.exception_handler(Neo4jError)
     @app.exception_handler(DriverError)
     async def neo4j_error_handler(_: Request, exc: Exception) -> JSONResponse:
         logger.error("Neo4j request failed: %s", exc)
         return JSONResponse(status_code=503, content={"detail": "Cơ sở dữ liệu graph tạm thời không khả dụng."})
 
-    def require_admin(x_api_key: Annotated[str | None, Header(alias=API_KEY_HEADER)] = None) -> None:
+    def admin_rejection(x_api_key: str | None) -> HTTPException | None:
         if not configured.admin_api_key:
-            raise HTTPException(status_code=503, detail="Endpoint này đã tắt vì server chưa cấu hình ADMIN_API_KEY.")
+            return HTTPException(status_code=503, detail="Endpoint này đã tắt vì server chưa cấu hình ADMIN_API_KEY.")
         if not x_api_key or not hmac.compare_digest(x_api_key.encode(), configured.admin_api_key.encode()):
-            raise HTTPException(
+            return HTTPException(
                 status_code=401,
                 detail="Thiếu hoặc sai API key.",
                 headers={"WWW-Authenticate": API_KEY_HEADER},
             )
+        return None
+
+    @app.middleware("http")
+    async def reject_unauthenticated_admin_requests(request: Request, call_next):
+        # Checked before the body is read, so anonymous clients cannot make the server receive an upload.
+        if request.url.path in ADMIN_PATHS and request.method != "OPTIONS":
+            rejection = admin_rejection(request.headers.get(API_KEY_HEADER))
+            if rejection is not None:
+                return JSONResponse(
+                    status_code=rejection.status_code, content={"detail": rejection.detail}, headers=rejection.headers
+                )
+        return await call_next(request)
+
+    def require_admin(x_api_key: Annotated[str | None, Header(alias=API_KEY_HEADER)] = None) -> None:
+        rejection = admin_rejection(x_api_key)
+        if rejection is not None:
+            raise rejection
 
     def limit_advisor(request: Request) -> None:
-        client = request.client.host if request.client else "unknown"
-        retry_after = advisor_limiter.retry_after(client)
+        client = client_key(request.client.host if request.client else None)
+        retry_after = advisor_limiter.retry_after(client) or advisor_global_limiter.retry_after("*")
         if retry_after is not None:
             raise HTTPException(
                 status_code=429,
@@ -143,7 +184,7 @@ def create_app(
     @app.get("/health", response_model=HealthResponse, tags=["system"])
     async def health(request: Request) -> HealthResponse:
         graph_store = request.app.state.store
-        neo4j_ok = bool(graph_store and await run_in_threadpool(graph_store.health))
+        neo4j_ok = bool(graph_store and await anyio.to_thread.run_sync(graph_store.health, limiter=health_slots))
         return HealthResponse(status="ok" if neo4j_ok else "degraded", neo4j=neo4j_ok)
 
     @app.post(
@@ -210,7 +251,13 @@ def create_app(
         dependencies=[Depends(limit_advisor)],
     )
     async def advisor_chat(payload: AdvisorRequest, request: Request) -> AdvisorResponse:
-        return await run_in_threadpool(request.app.state.advisor.chat, payload)
+        if advisor_slots.borrowed_tokens >= advisor_slots.total_tokens:
+            raise HTTPException(
+                status_code=503,
+                detail="Advisor đang bận, vui lòng thử lại sau ít phút.",
+                headers={"Retry-After": "10"},
+            )
+        return await anyio.to_thread.run_sync(partial(request.app.state.advisor.chat, payload), limiter=advisor_slots)
 
     @app.get("/v1/graph", response_model=GraphResponse, tags=["graph"], dependencies=admin)
     async def get_graph(
